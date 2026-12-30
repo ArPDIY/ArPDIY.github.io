@@ -26,7 +26,7 @@
   #loupe{position:absolute;top:8px;width:150px;height:150px;border-radius:12px;border:3px solid #7c3aed;background:#000;display:none;pointer-events:none;z-index:5}
   .hint{color:var(--muted);font-size:13px;margin:8px 0 0;line-height:1.5}
   #board{display:grid;gap:2px;background:#333;border:3px solid #333;border-radius:6px;overflow:hidden;
-    width:100%;aspect-ratio:1;touch-action:none;user-select:none;-webkit-user-select:none}
+    width:100%;aspect-ratio:1;touch-action:pan-y;user-select:none;-webkit-user-select:none}
   .cell{display:flex;align-items:center;justify-content:center;font-size:clamp(14px,5.2vw,26px);
     line-height:1;cursor:pointer;min-height:0}
   .cell.uncertain{box-shadow:inset 0 0 0 3px #e11d48}
@@ -42,7 +42,7 @@
 </head>
 <body>
 <main>
-  <h1>♛ Queens Solver</h1>
+  <h1>♛ Queens Solver <span style="font-size:13px;color:var(--muted);font-weight:400">v1.1</span></h1>
   <p class="sub">影低街機棋盤 → 校正四角 → 認顏色 → 即刻出答案。相片只喺你部機處理，唔會上傳。</p>
 
   <section class="card">
@@ -69,7 +69,7 @@
     <h2>3. 檢查 / 修正顏色</h2>
     <div id="board"></div>
     <div id="palette"></div>
-    <p class="hint">揀一個顏色，再㩒／掃過格仔就可以改。認錯邊格改邊格。</p>
+    <p class="hint">預設無揀顏色，碌頁唔會改到格。揀一個顏色先可以㩒／掃格仔嚟改，再㩒多次同一隻色就取消揀選。</p>
     <div class="row" style="margin-top:10px">
       <button id="solveBtn" class="primary">♛ 解！</button>
       <button id="clearQueensBtn">清除答案</button>
@@ -319,7 +319,7 @@ var n=9;
 var regions=[];
 var regionColours=[];
 var queens=null;
-var paintRegion=0;
+var paintRegion=-1;
 var uncertainCells=null;
 var painting=false;
 
@@ -331,7 +331,7 @@ function blankBoard(){
   regions=[]; queens=null; uncertainCells=null;
   for (var r=0;r<n;r++) for (var c=0;c<n;c++) regions.push(r);
   regionColours=PALETTE.slice(0,n);
-  paintRegion=0;
+  paintRegion=-1;
   renderBoard(); renderPalette();
   setStatus("空白棋盤：揀顏色油格仔，或者影相自動認。");
 }
@@ -357,7 +357,7 @@ function renderPalette(){
     sw.className="swatch"+(i===paintRegion?" sel":"");
     sw.style.background=col;
     sw.textContent=i+1;
-    sw.addEventListener("click",function(){paintRegion=i;renderPalette();});
+    sw.addEventListener("click",function(){paintRegion=(paintRegion===i?-1:i);renderPalette();});
     paletteEl.appendChild(sw);
   });
 }
@@ -375,6 +375,7 @@ function paintCell(el){
   }
 }
 boardEl.addEventListener("pointerdown",function(e){
+  if (paintRegion<0) return;
   painting=true; paintCell(e.target); e.preventDefault();
 });
 boardEl.addEventListener("pointermove",function(e){
@@ -556,7 +557,7 @@ detectBtn.addEventListener("click",function(){
   regions=clustered.assign.slice();
   regionColours=clustered.centres.map(vividColour);
   uncertainCells=clustered.uncertain;
-  queens=null; paintRegion=0;
+  queens=null; paintRegion=-1;
   renderBoard(); renderPalette(); drawPhoto();
   var unc=uncertainCells.filter(Boolean).length;
   setStatus("認完。"+(unc?"有 "+unc+" 格唔太肯定（紅框），重點對嗰幾格。":"")+
