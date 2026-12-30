@@ -23,11 +23,13 @@
     background:var(--card);color:var(--ink)}
   #photoWrap{position:relative;margin-top:10px;display:none}
   #photoCanvas{width:100%;display:block;border-radius:10px;touch-action:none}
+  #loupe{position:absolute;top:8px;width:150px;height:150px;border-radius:12px;border:3px solid #7c3aed;background:#000;display:none;pointer-events:none;z-index:5}
   .hint{color:var(--muted);font-size:13px;margin:8px 0 0;line-height:1.5}
-  #board{display:grid;gap:1px;background:#888;border:2px solid #888;border-radius:6px;overflow:hidden;
+  #board{display:grid;gap:2px;background:#333;border:3px solid #333;border-radius:6px;overflow:hidden;
     width:100%;aspect-ratio:1;touch-action:none;user-select:none;-webkit-user-select:none}
   .cell{display:flex;align-items:center;justify-content:center;font-size:clamp(14px,5.2vw,26px);
     line-height:1;cursor:pointer;min-height:0}
+  .cell.uncertain{box-shadow:inset 0 0 0 3px #e11d48}
   .cell.queen{color:#111;text-shadow:0 0 3px #fff,0 0 3px #fff}
   #palette{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
   .swatch{width:34px;height:34px;border-radius:8px;border:2px solid var(--line);cursor:pointer;
@@ -54,7 +56,7 @@
     </div>
     <input type="file" id="cameraInput" accept="image/*" capture="environment">
     <input type="file" id="galleryInput" accept="image/*">
-    <div id="photoWrap"><canvas id="photoCanvas"></canvas></div>
+    <div id="photoWrap"><canvas id="photoCanvas"></canvas><canvas id="loupe" width="300" height="300"></canvas></div>
     <p class="hint" id="photoHint">未有相都可以直接喺下面手動油顏色。</p>
     <div class="row" style="margin-top:10px">
       <button id="detectBtn" class="primary" disabled>2. 認顏色</button>
@@ -119,66 +121,152 @@ function homography(corners){
   };
 }
 
-// Sample average colour at each cell centre.
+// Sample median colour at each cell centre (median resists icons,
+// glare spots and grid lines better than a mean).
 function sampleCells(data,w,h,corners,n){
   var map=homography(corners);
   var topW=Math.hypot(corners[1].x-corners[0].x,corners[1].y-corners[0].y);
   var leftH=Math.hypot(corners[3].x-corners[0].x,corners[3].y-corners[0].y);
-  var rad=Math.max(1,Math.round(Math.min(topW,leftH)/n*0.16));
+  var rad=Math.max(1,Math.round(Math.min(topW,leftH)/n*0.20));
   var out=[];
   for (var r=0;r<n;r++) for (var c=0;c<n;c++){
     var p=map((c+0.5)/n,(r+0.5)/n);
     var cx=Math.round(p.x), cy=Math.round(p.y);
-    var sr=0,sg=0,sb=0,cnt=0;
+    var rs=[],gs=[],bs=[];
     for (var dy=-rad;dy<=rad;dy++) for (var dx=-rad;dx<=rad;dx++){
       var x=cx+dx, y=cy+dy;
       if (x<0||y<0||x>=w||y>=h) continue;
       var idx=(y*w+x)*4;
-      sr+=data[idx]; sg+=data[idx+1]; sb+=data[idx+2]; cnt++;
+      rs.push(data[idx]); gs.push(data[idx+1]); bs.push(data[idx+2]);
     }
-    out.push(cnt?{r:sr/cnt,g:sg/cnt,b:sb/cnt}:{r:0,g:0,b:0});
+    if (!rs.length){ out.push({r:0,g:0,b:0}); continue; }
+    rs.sort(function(a,b){return a-b;});
+    gs.sort(function(a,b){return a-b;});
+    bs.sort(function(a,b){return a-b;});
+    var m=rs.length>>1;
+    out.push({r:rs[m],g:gs[m],b:bs[m]});
   }
   return out;
 }
 
-function colourDist(a,b){
-  var rm=(a.r+b.r)/2, dr=a.r-b.r, dg=a.g-b.g, db=a.b-b.b;
-  return (2+rm/256)*dr*dr + 4*dg*dg + (2+(255-rm)/256)*db*db;
+function rgb2lab(c){
+  function f(v){ v/=255; return v>0.04045?Math.pow((v+0.055)/1.055,2.4):v/12.92; }
+  var R=f(c.r),G=f(c.g),B=f(c.b);
+  var X=(R*0.4124+G*0.3576+B*0.1805)/0.95047;
+  var Y=(R*0.2126+G*0.7152+B*0.0722)/1.0;
+  var Z=(R*0.0193+G*0.1192+B*0.9505)/1.08883;
+  function g(t){ return t>0.008856?Math.cbrt(t):7.787*t+16/116; }
+  var fx=g(X),fy=g(Y),fz=g(Z);
+  return [116*fy-16,500*(fx-fy),200*(fy-fz)];
 }
-
-// Cluster samples into k colours (farthest-point init + k-means).
+function labDist(a,b){
+  var dl=a[0]-b[0],da=a[1]-b[1],db=a[2]-b[2];
+  return dl*dl+da*da+db*db;
+}
+// Vivid version of a photographed colour for display: keep hue,
+// push saturation up and lightness into a readable band, so regions
+// look like the game's colours instead of washed-out photo colours.
+function vividColour(c){
+  var r=c.r/255,g=c.g/255,b=c.b/255;
+  var mx=Math.max(r,g,b),mn=Math.min(r,g,b),l=(mx+mn)/2;
+  var h=0,sat=0,d=mx-mn;
+  if (d>0.0001){
+    sat=l>0.5?d/(2-mx-mn):d/(mx+mn);
+    if (mx===r) h=((g-b)/d+(g<b?6:0));
+    else if (mx===g) h=(b-r)/d+2;
+    else h=(r-g)/d+4;
+    h*=60;
+  }
+  sat=Math.min(0.92,Math.max(sat,0.62));
+  l=Math.min(0.74,Math.max(l,0.55));
+  return "hsl("+Math.round(h)+","+Math.round(sat*100)+"%,"+Math.round(l*100)+"%)";
+}
+// Cluster samples into k colours in Lab space (perceptual), several
+// restarts keeping the best. Returns assign, RGB centres, uncertain[]
+// (cells almost as close to another centre - worth eyeballing).
 function clusterColours(samples,k){
-  var centres=[{r:samples[0].r,g:samples[0].g,b:samples[0].b}];
-  while (centres.length<k){
-    var best=null,bestD=-1;
-    for (var i=0;i<samples.length;i++){
-      var md=Infinity;
-      for (var j=0;j<centres.length;j++) md=Math.min(md,colourDist(samples[i],centres[j]));
-      if (md>bestD){bestD=md;best=samples[i];}
-    }
-    centres.push({r:best.r,g:best.g,b:best.b});
-  }
-  var assign=new Array(samples.length).fill(0);
-  for (var iter=0;iter<60;iter++){
-    var changed=false;
-    for (var i2=0;i2<samples.length;i2++){
-      var bi=0,bd=Infinity;
-      for (var j2=0;j2<k;j2++){
-        var d=colourDist(samples[i2],centres[j2]);
-        if (d<bd){bd=d;bi=j2;}
+  var labs=samples.map(rgb2lab);
+  function run(seedIdx){
+    var centres=[labs[seedIdx].slice()];
+    while (centres.length<k){
+      var best=null,bestD=-1;
+      for (var i=0;i<labs.length;i++){
+        var md=Infinity;
+        for (var j=0;j<centres.length;j++) md=Math.min(md,labDist(labs[i],centres[j]));
+        if (md>bestD){bestD=md;best=labs[i];}
       }
-      if (assign[i2]!==bi){assign[i2]=bi;changed=true;}
+      centres.push(best.slice());
     }
-    var sums=centres.map(function(){return{r:0,g:0,b:0,c:0};});
-    samples.forEach(function(s,idx){
-      var t=sums[assign[idx]]; t.r+=s.r;t.g+=s.g;t.b+=s.b;t.c++;
-    });
-    sums.forEach(function(t,idx){
-      if (t.c) centres[idx]={r:t.r/t.c,g:t.g/t.c,b:t.b/t.c};
-    });
-    if (!changed) break;
+    var assign=new Array(labs.length).fill(0);
+    for (var iter=0;iter<80;iter++){
+      var changed=false;
+      for (var i2=0;i2<labs.length;i2++){
+        var bi=0,bd=Infinity;
+        for (var j2=0;j2<k;j2++){
+          var d=labDist(labs[i2],centres[j2]);
+          if (d<bd){bd=d;bi=j2;}
+        }
+        if (assign[i2]!==bi){assign[i2]=bi;changed=true;}
+      }
+      var sums=centres.map(function(){return[0,0,0,0];});
+      labs.forEach(function(lab,idx){
+        var t=sums[assign[idx]]; t[0]+=lab[0];t[1]+=lab[1];t[2]+=lab[2];t[3]++;
+      });
+      sums.forEach(function(t,idx){
+        if (t[3]) centres[idx]=[t[0]/t[3],t[1]/t[3],t[2]/t[3]];
+      });
+      if (!changed) break;
+    }
+    var inertia=0;
+    labs.forEach(function(lab,idx){ inertia+=labDist(lab,centres[assign[idx]]); });
+    return {assign:assign,centresLab:centres,inertia:inertia};
   }
-  return {assign:assign,centres:centres};
+  var seeds=[0,Math.floor(labs.length/3),Math.floor(2*labs.length/3),labs.length-1];
+  var bestRun=null;
+  seeds.forEach(function(sd){
+    var res=run(sd);
+    if (!bestRun||res.inertia<bestRun.inertia) bestRun=res;
+  });
+  // spatial smoothing: regions are contiguous, so a cell surrounded
+  // by another region and nearly as close to its centre flips to it.
+  var n=Math.round(Math.sqrt(samples.length));
+  if (n*n===samples.length){
+    for (var pass=0;pass<2;pass++){
+      var next=bestRun.assign.slice();
+      for (var r=0;r<n;r++) for (var c=0;c<n;c++){
+        var idx=r*n+c, counts={};
+        [[1,0],[-1,0],[0,1],[0,-1]].forEach(function(d){
+          var rr=r+d[0],cc=c+d[1];
+          if (rr<0||rr>=n||cc<0||cc>=n) return;
+          var a=bestRun.assign[rr*n+cc];
+          counts[a]=(counts[a]||0)+1;
+        });
+        var own=bestRun.assign[idx];
+        Object.keys(counts).forEach(function(key){
+          var other=+key;
+          if (other===own||counts[key]<3) return;
+          var dOwn=labDist(labs[idx],bestRun.centresLab[own]);
+          var dOther=labDist(labs[idx],bestRun.centresLab[other]);
+          if (dOther<dOwn*1.6) next[idx]=other;
+        });
+      }
+      bestRun.assign=next;
+    }
+  }
+  var centres=[];
+  for (var ci=0;ci<k;ci++){
+    var sr=0,sg=0,sb=0,cnt=0;
+    samples.forEach(function(sm,idx){
+      if (bestRun.assign[idx]===ci){sr+=sm.r;sg+=sm.g;sb+=sm.b;cnt++;}
+    });
+    centres.push(cnt?{r:sr/cnt,g:sg/cnt,b:sb/cnt}:{r:200,g:200,b:200});
+  }
+  var uncertain=labs.map(function(lab,idx){
+    var ds=bestRun.centresLab.map(function(cen){return labDist(lab,cen);})
+      .sort(function(a,b){return a-b;});
+    return ds.length>1 && ds[0]>0 && ds[1]/ds[0]<1.8;
+  });
+  return {assign:bestRun.assign,centres:centres,uncertain:uncertain};
 }
 
 // Solve Queens: regions = array of n*n region ids.
@@ -212,7 +300,7 @@ function solveQueens(regions,n){
 
 if (typeof window!=="undefined"){
   window.__queens={homography:homography,sampleCells:sampleCells,
-    clusterColours:clusterColours,solveQueens:solveQueens};
+    clusterColours:clusterColours,solveQueens:solveQueens,vividColour:vividColour};
 }
 
 /* ---------- UI ---------- */
@@ -232,6 +320,7 @@ var regions=[];
 var regionColours=[];
 var queens=null;
 var paintRegion=0;
+var uncertainCells=null;
 var painting=false;
 
 var boardEl=document.getElementById("board");
@@ -239,7 +328,7 @@ var paletteEl=document.getElementById("palette");
 var statusEl=document.getElementById("statusEl");
 
 function blankBoard(){
-  regions=[]; queens=null;
+  regions=[]; queens=null; uncertainCells=null;
   for (var r=0;r<n;r++) for (var c=0;c<n;c++) regions.push(r);
   regionColours=PALETTE.slice(0,n);
   paintRegion=0;
@@ -253,7 +342,8 @@ function renderBoard(){
   boardEl.innerHTML="";
   for (var r=0;r<n;r++) for (var c=0;c<n;c++){
     var cell=document.createElement("div");
-    cell.className="cell"+(queens&&queens[r]===c?" queen":"");
+    cell.className="cell"+(queens&&queens[r]===c?" queen":"")+
+      (uncertainCells&&uncertainCells[r*n+c]&&!(queens&&queens[r]===c)?" uncertain":"");
     cell.style.background=regionColours[regions[r*n+c]]||"#ccc";
     cell.dataset.r=r; cell.dataset.c=c;
     cell.textContent=(queens&&queens[r]===c)?"♛":"";
@@ -277,6 +367,8 @@ function paintCell(el){
   if (regions[r*n+c]!==paintRegion){
     regions[r*n+c]=paintRegion;
     queens=null;
+    if (uncertainCells) uncertainCells[r*n+c]=false;
+    el.classList.remove("uncertain");
     el.style.background=regionColours[paintRegion];
     el.textContent=""; el.classList.remove("queen");
     drawPhoto();
@@ -362,12 +454,14 @@ function drawPhoto(){
   var rectW=canvas.getBoundingClientRect().width||canvas.width;
   var scale=canvas.width/rectW;
   var map=homography(corners);
-  ctx.strokeStyle="rgba(124,58,237,.85)";
-  ctx.lineWidth=Math.max(1.5,1.5*scale);
-  for (var i=0;i<=n;i++){
-    var a=map(i/n,0),b=map(i/n,1),c2=map(0,i/n),d=map(1,i/n);
-    ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
-    ctx.beginPath();ctx.moveTo(c2.x,c2.y);ctx.lineTo(d.x,d.y);ctx.stroke();
+  for (var pass2=0;pass2<2;pass2++){
+    ctx.strokeStyle=pass2===0?"rgba(255,255,255,.9)":"rgba(124,58,237,.95)";
+    ctx.lineWidth=Math.max(pass2===0?5:2.5,(pass2===0?5:2.5)*scale);
+    for (var i=0;i<=n;i++){
+      var a=map(i/n,0),b=map(i/n,1),c2=map(0,i/n),d=map(1,i/n);
+      ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+      ctx.beginPath();ctx.moveTo(c2.x,c2.y);ctx.lineTo(d.x,d.y);ctx.stroke();
+    }
   }
   if (queens){
     var cellW=Math.hypot(corners[1].x-corners[0].x,corners[1].y-corners[0].y)/n;
@@ -405,16 +499,43 @@ canvas.addEventListener("pointerdown",function(e){
     var d=Math.hypot(corner.x-p.x,corner.y-p.y);
     if (d<bd){bd=d;best=i;}
   });
-  if (bd<60*p.scale){ dragCorner=best; canvas.setPointerCapture(e.pointerId); }
+  if (bd<60*p.scale){ dragCorner=best; canvas.setPointerCapture(e.pointerId); drawLoupe(); }
   e.preventDefault();
 });
+var loupe=document.getElementById("loupe");
+var loupeCtx=loupe.getContext("2d");
+function drawLoupe(){
+  if (dragCorner<0||!img){ loupe.style.display="none"; return; }
+  var corner=corners[dragCorner];
+  var rect=canvas.getBoundingClientRect();
+  var dispX=corner.x/canvas.width*rect.width;
+  loupe.style.display="block";
+  loupe.style.left=(dispX<rect.width/2)?"auto":"8px";
+  loupe.style.right=(dispX<rect.width/2)?"8px":"auto";
+  var src=Math.max(60,canvas.width*0.16);
+  loupeCtx.fillStyle="#000";
+  loupeCtx.fillRect(0,0,300,300);
+  loupeCtx.drawImage(canvas,corner.x-src/2,corner.y-src/2,src,src,0,0,300,300);
+  loupeCtx.strokeStyle="#e11d48"; loupeCtx.lineWidth=3;
+  loupeCtx.beginPath();
+  loupeCtx.moveTo(150,0); loupeCtx.lineTo(150,300);
+  loupeCtx.moveTo(0,150); loupeCtx.lineTo(300,150);
+  loupeCtx.stroke();
+  loupeCtx.beginPath();
+  loupeCtx.arc(150,150,16,0,Math.PI*2);
+  loupeCtx.strokeStyle="#fff"; loupeCtx.lineWidth=4; loupeCtx.stroke();
+}
 canvas.addEventListener("pointermove",function(e){
   if (dragCorner<0) return;
   var p=canvasPos(e);
   corners[dragCorner]={x:p.x,y:p.y};
   drawPhoto();
+  drawLoupe();
 });
-canvas.addEventListener("pointerup",function(){dragCorner=-1;});
+canvas.addEventListener("pointerup",function(){
+  dragCorner=-1;
+  loupe.style.display="none";
+});
 resetBtn.addEventListener("click",function(){ if(img){defaultCorners();drawPhoto();} });
 
 detectBtn.addEventListener("click",function(){
@@ -433,12 +554,13 @@ detectBtn.addEventListener("click",function(){
   var samples=sampleCells(data,off.width,off.height,corners,n);
   var clustered=clusterColours(samples,n);
   regions=clustered.assign.slice();
-  regionColours=clustered.centres.map(function(c){
-    return "rgb("+Math.round(c.r)+","+Math.round(c.g)+","+Math.round(c.b)+")";
-  });
+  regionColours=clustered.centres.map(vividColour);
+  uncertainCells=clustered.uncertain;
   queens=null; paintRegion=0;
   renderBoard(); renderPalette(); drawPhoto();
-  setStatus("認完。對一對下面棋盤同街機一唔一樣，認錯嘅格揀啱顏色改返，再㩒「解！」。");
+  var unc=uncertainCells.filter(Boolean).length;
+  setStatus("認完。"+(unc?"有 "+unc+" 格唔太肯定（紅框），重點對嗰幾格。":"")+
+    "對一對下面棋盤同街機一唔一樣，認錯嘅格揀啱顏色改返，再㩒「解！」。");
 });
 
 var cameraInput=document.getElementById("cameraInput");
