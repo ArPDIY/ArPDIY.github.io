@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Queens Solver 影相解題</title>
+<style>
+  :root{--bg:#f6f6f4;--card:#fff;--ink:#1c1c1e;--muted:#6b6b70;--accent:#7c3aed;--line:#e2e2de}
+  @media (prefers-color-scheme:dark){:root{--bg:#141416;--card:#1e1e21;--ink:#f2f2f0;--muted:#a3a3ab;--line:#333338}}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;font-family:-apple-system,"PingFang HK","Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink)}
+  main{max-width:560px;margin:0 auto;padding:14px 14px 40px}
+  h1{font-size:22px;margin:6px 0 2px}
+  .sub{color:var(--muted);font-size:13px;margin:0 0 14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+  .card h2{font-size:15px;margin:0 0 10px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  button{font:inherit;font-size:15px;border:1px solid var(--line);background:var(--card);color:var(--ink);
+    border-radius:10px;padding:10px 14px;cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  button:active{opacity:.75}
+  select{font:inherit;font-size:15px;padding:9px;border-radius:10px;border:1px solid var(--line);
+    background:var(--card);color:var(--ink)}
+  #photoWrap{position:relative;margin-top:10px;display:none}
+  #photoCanvas{width:100%;display:block;border-radius:10px;touch-action:none}
+  .hint{color:var(--muted);font-size:13px;margin:8px 0 0;line-height:1.5}
+  #board{display:grid;gap:1px;background:#888;border:2px solid #888;border-radius:6px;overflow:hidden;
+    width:100%;aspect-ratio:1;touch-action:none;user-select:none;-webkit-user-select:none}
+  .cell{display:flex;align-items:center;justify-content:center;font-size:clamp(14px,5.2vw,26px);
+    line-height:1;cursor:pointer;min-height:0}
+  .cell.queen{color:#111;text-shadow:0 0 3px #fff,0 0 3px #fff}
+  #palette{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+  .swatch{width:34px;height:34px;border-radius:8px;border:2px solid var(--line);cursor:pointer;
+    display:flex;align-items:center;justify-content:center;font-size:12px;color:#111}
+  .swatch.sel{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+  #statusEl{font-size:15px;margin:10px 0 0;line-height:1.55;white-space:pre-line}
+  footer{color:var(--muted);font-size:12px;line-height:1.6}
+  input[type=file]{display:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>♛ Queens Solver</h1>
+  <p class="sub">影低街機棋盤 → 校正四角 → 認顏色 → 即刻出答案。相片只喺你部機處理，唔會上傳。</p>
+
+  <section class="card">
+    <h2>1. 影相 / 上載</h2>
+    <div class="row">
+      <button id="cameraBtn" class="primary">📷 影相</button>
+      <button id="galleryBtn">🖼 揀相</button>
+      <label>棋盤
+        <select id="sizeSel"></select>
+      </label>
+    </div>
+    <input type="file" id="cameraInput" accept="image/*" capture="environment">
+    <input type="file" id="galleryInput" accept="image/*">
+    <div id="photoWrap"><canvas id="photoCanvas"></canvas></div>
+    <p class="hint" id="photoHint">未有相都可以直接喺下面手動油顏色。</p>
+    <div class="row" style="margin-top:10px">
+      <button id="detectBtn" class="primary" disabled>2. 認顏色</button>
+      <button id="resetCornersBtn" disabled>重設四角</button>
+    </div>
+    <p class="hint">影完相，拖四個圓點去棋盤四隻角（貼住最外邊格仔嘅外框）。</p>
+  </section>
+
+  <section class="card">
+    <h2>3. 檢查 / 修正顏色</h2>
+    <div id="board"></div>
+    <div id="palette"></div>
+    <p class="hint">揀一個顏色，再㩒／掃過格仔就可以改。認錯邊格改邊格。</p>
+    <div class="row" style="margin-top:10px">
+      <button id="solveBtn" class="primary">♛ 解！</button>
+      <button id="clearQueensBtn">清除答案</button>
+      <button id="blankBtn">空白棋盤</button>
+    </div>
+    <p id="statusEl"></p>
+  </section>
+
+  <footer>規則：每種顏色、每一行、每一列各一隻王，王與王唔可以相鄰（包括斜角）。
+  答案會同時疊返落張相上面，方便照住街機螢幕放王。</footer>
+</main>
+
+<script>
+(function(){
+"use strict";
+
+/* ---------- pure core (also used by tests) ---------- */
+
+// Homography mapping unit square (0,0)-(1,1) to quad corners
+// corners: [{x,y} TL, TR, BR, BL] in image pixels.
+function homography(corners){
+  var src=[[0,0],[1,0],[1,1],[0,1]], A=[], b=[];
+  for (var i=0;i<4;i++){
+    var x=src[i][0], y=src[i][1], X=corners[i].x, Y=corners[i].y;
+    A.push([x,y,1,0,0,0,-x*X,-y*X]); b.push(X);
+    A.push([0,0,0,x,y,1,-x*Y,-y*Y]); b.push(Y);
+  }
+  var n=8;
+  for (var c=0;c<n;c++){
+    var piv=c;
+    for (var r=c+1;r<n;r++) if (Math.abs(A[r][c])>Math.abs(A[piv][c])) piv=r;
+    var tA=A[c]; A[c]=A[piv]; A[piv]=tA;
+    var tb=b[c]; b[c]=b[piv]; b[piv]=tb;
+    var d=A[c][c];
+    for (var j=c;j<n;j++) A[c][j]/=d;
+    b[c]/=d;
+    for (var r2=0;r2<n;r2++){
+      if (r2===c) continue;
+      var f=A[r2][c];
+      if (!f) continue;
+      for (var j2=c;j2<n;j2++) A[r2][j2]-=f*A[c][j2];
+      b[r2]-=f*b[c];
+    }
+  }
+  var h=b;
+  return function(u,v){
+    var w=h[6]*u+h[7]*v+1;
+    return {x:(h[0]*u+h[1]*v+h[2])/w, y:(h[3]*u+h[4]*v+h[5])/w};
+  };
+}
+
+// Sample average colour at each cell centre.
+function sampleCells(data,w,h,corners,n){
+  var map=homography(corners);
+  var topW=Math.hypot(corners[1].x-corners[0].x,corners[1].y-corners[0].y);
+  var leftH=Math.hypot(corners[3].x-corners[0].x,corners[3].y-corners[0].y);
+  var rad=Math.max(1,Math.round(Math.min(topW,leftH)/n*0.16));
+  var out=[];
+  for (var r=0;r<n;r++) for (var c=0;c<n;c++){
+    var p=map((c+0.5)/n,(r+0.5)/n);
+    var cx=Math.round(p.x), cy=Math.round(p.y);
+    var sr=0,sg=0,sb=0,cnt=0;
+    for (var dy=-rad;dy<=rad;dy++) for (var dx=-rad;dx<=rad;dx++){
+      var x=cx+dx, y=cy+dy;
+      if (x<0||y<0||x>=w||y>=h) continue;
+      var idx=(y*w+x)*4;
+      sr+=data[idx]; sg+=data[idx+1]; sb+=data[idx+2]; cnt++;
+    }
+    out.push(cnt?{r:sr/cnt,g:sg/cnt,b:sb/cnt}:{r:0,g:0,b:0});
+  }
+  return out;
+}
+
+function colourDist(a,b){
+  var rm=(a.r+b.r)/2, dr=a.r-b.r, dg=a.g-b.g, db=a.b-b.b;
+  return (2+rm/256)*dr*dr + 4*dg*dg + (2+(255-rm)/256)*db*db;
+}
+
+// Cluster samples into k colours (farthest-point init + k-means).
+function clusterColours(samples,k){
+  var centres=[{r:samples[0].r,g:samples[0].g,b:samples[0].b}];
+  while (centres.length<k){
+    var best=null,bestD=-1;
+    for (var i=0;i<samples.length;i++){
+      var md=Infinity;
+      for (var j=0;j<centres.length;j++) md=Math.min(md,colourDist(samples[i],centres[j]));
+      if (md>bestD){bestD=md;best=samples[i];}
+    }
+    centres.push({r:best.r,g:best.g,b:best.b});
+  }
+  var assign=new Array(samples.length).fill(0);
+  for (var iter=0;iter<60;iter++){
+    var changed=false;
+    for (var i2=0;i2<samples.length;i2++){
+      var bi=0,bd=Infinity;
+      for (var j2=0;j2<k;j2++){
+        var d=colourDist(samples[i2],centres[j2]);
+        if (d<bd){bd=d;bi=j2;}
+      }
+      if (assign[i2]!==bi){assign[i2]=bi;changed=true;}
+    }
+    var sums=centres.map(function(){return{r:0,g:0,b:0,c:0};});
+    samples.forEach(function(s,idx){
+      var t=sums[assign[idx]]; t.r+=s.r;t.g+=s.g;t.b+=s.b;t.c++;
+    });
+    sums.forEach(function(t,idx){
+      if (t.c) centres[idx]={r:t.r/t.c,g:t.g/t.c,b:t.b/t.c};
+    });
+    if (!changed) break;
+  }
+  return {assign:assign,centres:centres};
+}
+
+// Solve Queens: regions = array of n*n region ids.
+// Returns {count:0|1|2 (2 = at least 2), solution:[col per row]|null}
+function solveQueens(regions,n){
+  var colUsed=new Array(n).fill(false);
+  var regionUsed={};
+  var queens=new Array(n).fill(-1);
+  var count=0, first=null;
+  function bt(row,prevCol){
+    if (count>=2) return;
+    if (row===n){
+      count++;
+      if (!first) first=queens.slice();
+      return;
+    }
+    for (var c=0;c<n;c++){
+      if (colUsed[c]) continue;
+      if (prevCol>=0 && Math.abs(c-prevCol)<=1) continue;
+      var reg=regions[row*n+c];
+      if (regionUsed[reg]) continue;
+      colUsed[c]=true; regionUsed[reg]=true; queens[row]=c;
+      bt(row+1,c);
+      colUsed[c]=false; regionUsed[reg]=false; queens[row]=-1;
+      if (count>=2) return;
+    }
+  }
+  bt(0,-2);
+  return {count:count,solution:first};
+}
+
+if (typeof window!=="undefined"){
+  window.__queens={homography:homography,sampleCells:sampleCells,
+    clusterColours:clusterColours,solveQueens:solveQueens};
+}
+
+/* ---------- UI ---------- */
+var PALETTE=["#f6c453","#8ecae6","#ffb4a2","#b7e4c7","#ffc8dd","#cdb4db","#a2d2ff",
+  "#fdffb6","#caffbf","#ffadad","#9bf6ff","#e0aaff","#ffd6a5","#bdb2ff","#a0c4ff","#d8f3dc"];
+
+var sizeSel=document.getElementById("sizeSel");
+for (var s=6;s<=15;s++){
+  var opt=document.createElement("option");
+  opt.value=s; opt.textContent=s+" × "+s;
+  if (s===9) opt.selected=true;
+  sizeSel.appendChild(opt);
+}
+
+var n=9;
+var regions=[];
+var regionColours=[];
+var queens=null;
+var paintRegion=0;
+var painting=false;
+
+var boardEl=document.getElementById("board");
+var paletteEl=document.getElementById("palette");
+var statusEl=document.getElementById("statusEl");
+
+function blankBoard(){
+  regions=[]; queens=null;
+  for (var r=0;r<n;r++) for (var c=0;c<n;c++) regions.push(r);
+  regionColours=PALETTE.slice(0,n);
+  paintRegion=0;
+  renderBoard(); renderPalette();
+  setStatus("空白棋盤：揀顏色油格仔，或者影相自動認。");
+}
+function setStatus(t){ statusEl.textContent=t; }
+
+function renderBoard(){
+  boardEl.style.gridTemplateColumns="repeat("+n+",1fr)";
+  boardEl.innerHTML="";
+  for (var r=0;r<n;r++) for (var c=0;c<n;c++){
+    var cell=document.createElement("div");
+    cell.className="cell"+(queens&&queens[r]===c?" queen":"");
+    cell.style.background=regionColours[regions[r*n+c]]||"#ccc";
+    cell.dataset.r=r; cell.dataset.c=c;
+    cell.textContent=(queens&&queens[r]===c)?"♛":"";
+    boardEl.appendChild(cell);
+  }
+}
+function renderPalette(){
+  paletteEl.innerHTML="";
+  regionColours.forEach(function(col,i){
+    var sw=document.createElement("div");
+    sw.className="swatch"+(i===paintRegion?" sel":"");
+    sw.style.background=col;
+    sw.textContent=i+1;
+    sw.addEventListener("click",function(){paintRegion=i;renderPalette();});
+    paletteEl.appendChild(sw);
+  });
+}
+function paintCell(el){
+  if (!el||!el.dataset||el.dataset.r===undefined) return;
+  var r=+el.dataset.r, c=+el.dataset.c;
+  if (regions[r*n+c]!==paintRegion){
+    regions[r*n+c]=paintRegion;
+    queens=null;
+    el.style.background=regionColours[paintRegion];
+    el.textContent=""; el.classList.remove("queen");
+    drawPhoto();
+  }
+}
+boardEl.addEventListener("pointerdown",function(e){
+  painting=true; paintCell(e.target); e.preventDefault();
+});
+boardEl.addEventListener("pointermove",function(e){
+  if (!painting) return;
+  var el=document.elementFromPoint(e.clientX,e.clientY);
+  if (el&&boardEl.contains(el)) paintCell(el);
+});
+window.addEventListener("pointerup",function(){painting=false;});
+
+sizeSel.addEventListener("change",function(){
+  n=+sizeSel.value;
+  blankBoard();
+  drawPhoto();
+});
+document.getElementById("blankBtn").addEventListener("click",blankBoard);
+document.getElementById("clearQueensBtn").addEventListener("click",function(){
+  queens=null; renderBoard(); drawPhoto(); setStatus("");
+});
+
+document.getElementById("solveBtn").addEventListener("click",function(){
+  var present={};
+  regions.forEach(function(id){present[id]=true;});
+  var missing=[];
+  for (var i=0;i<n;i++) if (!present[i]) missing.push(i+1);
+  if (missing.length){
+    setStatus("有顏色未用過：第 "+missing.join("、")+" 號色一格都無，咁解唔到。檢查下係咪認錯／油漏。");
+    return;
+  }
+  var t0=performance.now();
+  var res=solveQueens(regions,n);
+  var ms=Math.max(1,Math.round(performance.now()-t0));
+  if (!res.solution){
+    queens=null; renderBoard(); drawPhoto();
+    setStatus("無解。好大機會有幾格顏色認錯咗，改返再解。");
+    return;
+  }
+  queens=res.solution;
+  renderBoard(); drawPhoto();
+  var lines=queens.map(function(c,r){return "第"+(r+1)+"行 → 第"+(c+1)+"列";});
+  setStatus((res.count===1?"唯一解 ✓":"有最少兩個解（可能有格認錯），顯示其中一個：")+
+    "\n"+lines.join("\n")+"\n（"+ms+"ms）");
+});
+
+/* ---------- photo + corners ---------- */
+var img=null;
+var corners=null;
+var dragCorner=-1;
+var canvas=document.getElementById("photoCanvas");
+var ctx=canvas.getContext("2d");
+var detectBtn=document.getElementById("detectBtn");
+var resetBtn=document.getElementById("resetCornersBtn");
+
+function defaultCorners(){
+  var w=img.naturalWidth,h=img.naturalHeight,mx=w*0.08,my=h*0.08;
+  corners=[{x:mx,y:my},{x:w-mx,y:my},{x:w-mx,y:h-my},{x:mx,y:h-my}];
+}
+function loadPhoto(file){
+  if (!file) return;
+  var url=URL.createObjectURL(file);
+  var im=new Image();
+  im.onload=function(){
+    img=im; queens=null;
+    document.getElementById("photoWrap").style.display="block";
+    canvas.width=im.naturalWidth; canvas.height=im.naturalHeight;
+    defaultCorners();
+    detectBtn.disabled=false; resetBtn.disabled=false;
+    document.getElementById("photoHint").textContent=
+      "拖四個圓點去棋盤四角，揀啱棋盤大細，再㩒「認顏色」。";
+    drawPhoto();
+    URL.revokeObjectURL(url);
+  };
+  im.src=url;
+}
+function drawPhoto(){
+  if (!img) return;
+  ctx.drawImage(img,0,0);
+  var rectW=canvas.getBoundingClientRect().width||canvas.width;
+  var scale=canvas.width/rectW;
+  var map=homography(corners);
+  ctx.strokeStyle="rgba(124,58,237,.85)";
+  ctx.lineWidth=Math.max(1.5,1.5*scale);
+  for (var i=0;i<=n;i++){
+    var a=map(i/n,0),b=map(i/n,1),c2=map(0,i/n),d=map(1,i/n);
+    ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(c2.x,c2.y);ctx.lineTo(d.x,d.y);ctx.stroke();
+  }
+  if (queens){
+    var cellW=Math.hypot(corners[1].x-corners[0].x,corners[1].y-corners[0].y)/n;
+    ctx.font="bold "+Math.round(cellW*0.8)+"px sans-serif";
+    ctx.textAlign="center"; ctx.textBaseline="middle";
+    queens.forEach(function(col,row){
+      var p=map((col+0.5)/n,(row+0.5)/n);
+      ctx.beginPath();
+      ctx.arc(p.x,p.y,cellW*0.42,0,Math.PI*2);
+      ctx.fillStyle="rgba(255,255,255,.82)"; ctx.fill();
+      ctx.strokeStyle="#7c3aed"; ctx.lineWidth=Math.max(2,2*scale); ctx.stroke();
+      ctx.fillStyle="#111";
+      ctx.fillText("♛",p.x,p.y+cellW*0.03);
+    });
+  }
+  corners.forEach(function(p){
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,Math.max(14,14*scale),0,Math.PI*2);
+    ctx.fillStyle="rgba(124,58,237,.9)"; ctx.fill();
+    ctx.strokeStyle="#fff"; ctx.lineWidth=Math.max(2,2*scale); ctx.stroke();
+  });
+}
+function canvasPos(e){
+  var rect=canvas.getBoundingClientRect();
+  return {
+    x:(e.clientX-rect.left)/rect.width*canvas.width,
+    y:(e.clientY-rect.top)/rect.height*canvas.height,
+    scale:canvas.width/rect.width
+  };
+}
+canvas.addEventListener("pointerdown",function(e){
+  if (!img) return;
+  var p=canvasPos(e), best=-1,bd=Infinity;
+  corners.forEach(function(corner,i){
+    var d=Math.hypot(corner.x-p.x,corner.y-p.y);
+    if (d<bd){bd=d;best=i;}
+  });
+  if (bd<60*p.scale){ dragCorner=best; canvas.setPointerCapture(e.pointerId); }
+  e.preventDefault();
+});
+canvas.addEventListener("pointermove",function(e){
+  if (dragCorner<0) return;
+  var p=canvasPos(e);
+  corners[dragCorner]={x:p.x,y:p.y};
+  drawPhoto();
+});
+canvas.addEventListener("pointerup",function(){dragCorner=-1;});
+resetBtn.addEventListener("click",function(){ if(img){defaultCorners();drawPhoto();} });
+
+detectBtn.addEventListener("click",function(){
+  if (!img) return;
+  var off=document.createElement("canvas");
+  off.width=img.naturalWidth; off.height=img.naturalHeight;
+  var octx=off.getContext("2d");
+  octx.drawImage(img,0,0);
+  var data;
+  try{
+    data=octx.getImageData(0,0,off.width,off.height).data;
+  }catch(err){
+    setStatus("讀唔到相片像素："+err.message);
+    return;
+  }
+  var samples=sampleCells(data,off.width,off.height,corners,n);
+  var clustered=clusterColours(samples,n);
+  regions=clustered.assign.slice();
+  regionColours=clustered.centres.map(function(c){
+    return "rgb("+Math.round(c.r)+","+Math.round(c.g)+","+Math.round(c.b)+")";
+  });
+  queens=null; paintRegion=0;
+  renderBoard(); renderPalette(); drawPhoto();
+  setStatus("認完。對一對下面棋盤同街機一唔一樣，認錯嘅格揀啱顏色改返，再㩒「解！」。");
+});
+
+var cameraInput=document.getElementById("cameraInput");
+var galleryInput=document.getElementById("galleryInput");
+document.getElementById("cameraBtn").addEventListener("click",function(){cameraInput.click();});
+document.getElementById("galleryBtn").addEventListener("click",function(){galleryInput.click();});
+cameraInput.addEventListener("change",function(){loadPhoto(cameraInput.files[0]);cameraInput.value="";});
+galleryInput.addEventListener("change",function(){loadPhoto(galleryInput.files[0]);galleryInput.value="";});
+
+blankBoard();
+setStatus("影相認顏色，或者直接手動油。");
+})();
+</script>
+</body>
+</html>
